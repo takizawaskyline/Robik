@@ -20,6 +20,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 import config
 import store
 import wake
+import webapi
 from llm import Assistant
 from reminders import scheduler
 from stt import SpeechToText
@@ -40,6 +41,8 @@ CHUNK = 1024
 
 async def broadcast_event(say: str, widget: dict | None = None):
     """Серверное событие (будильник/таймер): озвучка + виджет на всех подключённых колонках."""
+    if widget:
+        webapi.publish_widget(widget)
     for ses in list(sessions):
         try:
             await ses.announce(say, widget)
@@ -62,6 +65,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Smart speaker server", lifespan=lifespan)
+app.include_router(webapi.router)   # веб-приложение настроек: /, /api/*, /ws/ui
 
 
 class Pacer:

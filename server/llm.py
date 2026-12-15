@@ -723,6 +723,17 @@ class Assistant:
 
         self.system = persona.replace("{name}", config.ASSISTANT_NAME)
 
+    @staticmethod
+    def _publish(widget):
+        """Показываем виджет и в живой ленте веб-дашборда."""
+        if widget:
+            try:
+                import webapi
+                webapi.publish_widget(widget)
+                webapi.ui_broadcast({"type": "widget", "widget": widget})
+            except Exception:
+                pass
+
     def reset(self, device: str):
         self._history.pop(device, None)
 
@@ -736,6 +747,11 @@ class Assistant:
         del hist[:max(0, len(hist) - 2 * config.HISTORY_TURNS)]
 
     async def reply(self, device: str, user_text: str) -> Reply:
+        r = await self._reply_inner(device, user_text)
+        self._publish(getattr(r, "widget", None))
+        return r
+
+    async def _reply_inner(self, device: str, user_text: str) -> Reply:
         import schedule as schedule_mod
         from reminders import handle_alarm_command, handle_timer_command, scheduler
 
