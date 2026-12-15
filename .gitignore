@@ -1,0 +1,5 @@
+server/.env
+smart_speaker/secrets.h
+server/models/
+__pycache__/
+*.pyc
