@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
@@ -28,9 +29,13 @@ class Reply:
     volume_delta: int | None = None
     end_dialog: bool = False
     forget: bool = False
+    widget: dict | None = None      # виджет на экран колонки / дашборда
 
     def actions_message(self) -> dict | None:
         msg: dict = {}
+
+        if self.widget:
+            msg["widget"] = self.widget
 
         if self.emotion in EMOTIONS and self.emotion != "calm":
             msg["emotion"] = self.emotion
@@ -190,6 +195,18 @@ def parse_reply(text: str) -> Reply:
     )
 
 
+_TIME_WORDS = ("который час", "сколько времени", "сколько сейчас час")
+
+
+def _looks_like_question(t: str) -> bool:
+    if any(w in t for w in _TIME_WORDS):
+        return False
+    if re.search(r"\b(что|кто|где|когда|почему|зачем|как|сколько|какой|какая|какие|чем)\b", t) \
+            and len(t) > 12:
+        return True
+    return False
+
+
 def detect_online_request(text: str):
     t = text.lower().replace("ё", "е")
 
@@ -221,14 +238,49 @@ def detect_online_request(text: str):
     if any(word in t for word in search_words):
         return "search"
 
+    concept_words = (
+        "что такое", "что значит", "что означает", "определение",
+        "объясни", "расскажи про", "узнай", "формула", "теорем",
+        "концепц", "принцип работы", "история ", "как устроен",
+        "как работает", "разница между",
+    )
+
+    if any(word in t for word in concept_words) or _looks_like_question(t):
+        return "search"
+
     return None
 
 
-def extract_search_query(text: str) -> str:
-    query = text.strip().lower().replace("ё", "е")
+_QUESTION_PREFIXES = (
+    r"^(?:робик|рубик)[,\s]+",
+    r"^(?:привет|пожалуйста)[,\s]+",
+    r"^(?:найди|поищи|загугли|погугли|ищи)\s+(?:в\s+интернете|в\s+сети|информацию|информацию\s+(?:о|об|про)|)?\s*",
+    r"^(?:узнай|подскажи|объясни|расскажи)\s+(?:мне\s+)?(?:подробно\s+)?(?:что|почему|зачем|как|про|о)?\s*",
+    r"^(?:сколько|когда|где|кто|какой|какая|какие|что|чем|чем\s+является)\s+",
+    r"^(?:также|еще)\s+",
+)
 
-    query = re.sub(r"^(робик|рубик)[,\s]*", "", query, flags=re.IGNORECASE)
-    query = re.sub(r"^(найди|поищи)\s+", "", query, flags=re.IGNORECASE)
+
+def extract_search_query(text: str) -> str:
+    query = text.strip().lower().replace("ё", "е").rstrip("?!. ,")
+
+    changed = True
+    while changed:
+        changed = False
+        for pat in _QUESTION_PREFIXES:
+            new_q = re.sub(pat, "", query, flags=re.IGNORECASE)
+            if new_q != query:
+                query = new_q.strip()
+                changed = True
+
+    # «теорема пифагора что это» -> «теорема пифагора»
+    query = re.sub(r"\s+(что\s+это|такое\s+это|это\s+что|что\s+такое|объясни.*|расскажи.*)$", "", query)
+    # «определение слова X» -> «X определение»
+    m = re.match(r"^определение\s+(?:слова\s+|термина\s+)?(.+)$", query)
+    if m:
+        query = m.group(1) + " определение"
+    query = re.sub(r"^(для\s+чайников|простыми\s+словами)[,\s]+", "", query)
+    query = re.sub(r"[?,]+$", "", query).strip()
 
     prefix_pattern = (
         r"^(?:в интернете|в сети|информацию|информация|сведения|"
@@ -283,9 +335,12 @@ async def geocode_city(client, city: str):
     return data.get("results") or []
 
 
-async def get_weather(text: str) -> str:
+async def get_weather(text: str) -> tuple[str, dict]:
+    """Возвращает (текст для озвучки, виджет на экран)."""
+    import store
     city = extract_city(text)
-    default_city = getattr(config, "WEATHER_DEFAULT_CITY", "Липецк")
+    default_city = store.get_all()["settings"].get("weather_city") or \
+        getattr(config, "WEATHER_DEFAULT_CITY", "Липецк")
 
     async with httpx.AsyncClient(
         timeout=HTTP_TIMEOUT,
@@ -371,19 +426,32 @@ async def get_weather(text: str) -> str:
         f"Влажность: {current.get('relative_humidity_2m')} процентов.",
     ]
 
+    widget_items = [
+        {"time": "сейчас",
+         "text": f"{current.get('temperature_2m')}°, ощущается {current.get('apparent_temperature')}°, "
+                 f"{condition}, ветер {current.get('wind_speed_10m')} км/ч, "
+                 f"влажность {current.get('relative_humidity_2m')}%"},
+    ]
+
     if daily.get("time") and len(daily["time"]) > 1:
-        lines.extend([
-            "Прогноз на завтра:",
-            f"Минимальная температура: {daily['temperature_2m_min'][1]} градусов.",
-            f"Максимальная температура: {daily['temperature_2m_max'][1]} градусов.",
-            f"Вероятность осадков: {daily['precipitation_probability_max'][1]} процентов.",
-            f"Ожидается: {weather_codes.get(daily['weather_code'][1], 'неизвестно')}.",
-        ])
+        tomorrow = (
+            f"Завтра: от {daily['temperature_2m_min'][1]} до {daily['temperature_2m_max'][1]} градусов, "
+            f"осадки {daily['precipitation_probability_max'][1]} процентов, "
+            f"{weather_codes.get(daily['weather_code'][1], 'неизвестно')}."
+        )
+        lines.append(tomorrow)
+        widget_items.append({"time": "завтра", "text": tomorrow})
 
-    return "\n".join(lines)
+    widget = {
+        "kind": "weather",
+        "title": f"Погода — {city_name}",
+        "text": f"{current.get('temperature_2m')}° {condition}",
+        "items": widget_items,
+    }
+    return "\n".join(lines), widget
 
 
-async def get_news(query: str = "") -> str:
+async def get_news(query: str = "") -> tuple[str, dict]:
     url = "https://news.google.com/rss"
     params = {
         "hl": "ru",
@@ -426,7 +494,13 @@ async def get_news(query: str = "") -> str:
     if not lines:
         raise RuntimeError("Не удалось прочитать заголовки новостей")
 
-    return "\n".join(lines)
+    widget = {
+        "kind": "news",
+        "title": "Новости",
+        "text": "",
+        "items": [{"time": "", "text": ln} for ln in lines],
+    }
+    return "\n".join(lines), widget
 
 
 async def search_bing(query: str) -> list:
@@ -486,26 +560,94 @@ async def search_duckduckgo(query: str) -> list:
     return parser.results[:5]
 
 
+def _strip_html(text: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    text = (text.replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace("&quot;", '"').replace("&#x27;", "'").replace("&#39;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&mdash;", "-")
+                .replace("&ndash;", "-").replace("&hellip;", "..."))
+    return " ".join(text.split())
+
+
+async def search_wikipedia(query: str) -> list:
+    """Быстрый и надёжный источник для понятий, терминов и формул."""
+    async with httpx.AsyncClient(
+        timeout=HTTP_TIMEOUT,
+        follow_redirects=True,
+        headers={"User-Agent": "Mozilla/5.0 (smart-speaker)"},
+    ) as client:
+        q = re.sub(r"^(что такое|что значит|определение|объясни|расскажи про)\s+", "", query).strip()
+        response = await client.get(
+            "https://ru.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": q,
+                "srlimit": 3,
+                "format": "json",
+                "utf8": 1,
+            },
+        )
+        response.raise_for_status()
+        hits = response.json().get("query", {}).get("search", [])
+
+        results = []
+        for hit in hits[:2]:
+            title = hit.get("title", "")
+            snippet = _strip_html(hit.get("snippet", ""))
+            page = hit.get("pageid")
+            extract = ""
+            if page:
+                try:
+                    r2 = await client.get(
+                        "https://ru.wikipedia.org/w/api.php",
+                        params={
+                            "action": "query", "prop": "extracts", "pageids": page,
+                            "exintro": 1, "exsentences": 4, "explaintext": 1,
+                            "format": "json", "utf8": 1,
+                        },
+                    )
+                    pages = r2.json().get("query", {}).get("pages", {})
+                    extract = (pages.get(str(page), {}) or {}).get("extract", "").strip()
+                except Exception:
+                    log.warning("Wikipedia extract не получен", exc_info=True)
+            text = extract if len(extract) > len(snippet) else snippet
+            if title and text:
+                results.append({
+                    "title": f"{title} — Википедия",
+                    "url": f"https://ru.wikipedia.org/?curid={page}",
+                    "snippet": text[:600],
+                })
+        return results
+
+
 async def search_web(query: str) -> str:
     results = []
 
     log.info("Поисковый запрос: %s", query)
 
     try:
-        results = await search_bing(query)
-        log.info("Поиск Bing: найдено результатов: %d", len(results))
-
-        for index, item in enumerate(results, 1):
-            log.info(
-                "Bing результат %d: %s | %s | %s",
-                index,
-                item["title"],
-                item["snippet"][:500],
-                item["url"],
-            )
-
+        results = await search_wikipedia(query)
+        log.info("Поиск Wikipedia: найдено результатов: %d", len(results))
     except Exception:
-        log.exception("Поиск Bing не удался")
+        log.exception("Поиск Wikipedia не удался")
+
+    if not results:
+        try:
+            results = await search_bing(query)
+            log.info("Поиск Bing: найдено результатов: %d", len(results))
+
+            for index, item in enumerate(results, 1):
+                log.info(
+                    "Bing результат %d: %s | %s | %s",
+                    index,
+                    item["title"],
+                    item["snippet"][:500],
+                    item["url"],
+                )
+
+        except Exception:
+            log.exception("Поиск Bing не удался")
 
     if not results:
         try:
@@ -547,6 +689,24 @@ async def search_web(query: str) -> str:
     return "\n".join(lines)
 
 
+def _search_widget(query: str, context: str) -> dict:
+    """На экран — самое основное: запрос и краткие факты из найденного."""
+    items = []
+    for line in context.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = re.match(r"Результат \d+\. Заголовок: (.+?)\.  ?(?:Описание: (.*?))?(?: Ссылка: .*)?$", line)
+        if m and m.group(1):
+            title = m.group(1).replace(" — Википедия", "")
+            desc = (m.group(2) or "").strip()
+            text = f"{title}: {desc}" if desc else title
+            items.append({"time": "", "text": text[:300]})
+        else:
+            items.append({"time": "", "text": line[:300]})
+    return {"kind": "info", "title": query.capitalize(), "text": "", "items": items[:5]}
+
+
 class Assistant:
     def __init__(self):
         self._client = None
@@ -576,8 +736,35 @@ class Assistant:
         del hist[:max(0, len(hist) - 2 * config.HISTORY_TURNS)]
 
     async def reply(self, device: str, user_text: str) -> Reply:
+        import schedule as schedule_mod
+        from reminders import handle_alarm_command, handle_timer_command, scheduler
+
         hist = self._history.setdefault(device, [])
 
+        t_low = user_text.lower().replace("ё", "е")
+
+        # «который час» — без интернета и LLM
+        if any(w in t_low for w in _TIME_WORDS):
+            now = datetime.now()
+            wd = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"][now.weekday()]
+            say = f"Сейчас {now.hour} часов {now.minute} минут, {wd}."
+            reply = Reply(say=say, widget={"kind": "clock", "title": "Время",
+                                           "text": now.strftime("%H:%M"), "items": []})
+            self._save_history(hist, user_text, reply)
+            return reply
+
+        # будильники / таймеры / расписание — обрабатываются до LLM
+        for handler in (handle_alarm_command, handle_timer_command, schedule_mod.handle_schedule):
+            try:
+                reply = handler(user_text)
+            except Exception:
+                log.exception("reminder handler failed")
+                reply = None
+            if reply is not None:
+                self._save_history(hist, user_text, reply)
+                return reply
+
+        # «сколько осталось таймера» виджет
         if config.MOCK_AI:
             reply = self._mock(user_text)
             self._save_history(hist, user_text, reply)
@@ -588,24 +775,30 @@ class Assistant:
         if online_kind:
             try:
                 if online_kind == "weather":
-                    online_context = await get_weather(user_text)
+                    online_context, weather_widget = await get_weather(user_text)
 
                     reply = Reply(
                         say=online_context.replace("\n", " "),
                         emotion="calm",
+                        widget=weather_widget,
                     )
 
                 elif online_kind == "news":
-                    online_context = await get_news()
+                    online_context, news_widget = await get_news()
 
                     raw = await self._call_gigachat(
                         hist,
                         user_text,
-                        online_context=online_context,
+                        online_context=(
+                            "Это главные новости (заголовки). Зачитай вслух только 3 самых важных "
+                            "короткими фразами. Полный список — на экране, его не зачитывай.\n\n"
+                            + online_context
+                        ),
                     )
 
                     log.info("LLM raw online news: %s", raw[:1000])
                     reply = parse_reply(raw)
+                    reply.widget = news_widget
 
                 elif online_kind == "search":
                     query = extract_search_query(user_text)
@@ -618,11 +811,17 @@ class Assistant:
                     raw = await self._call_gigachat(
                         hist,
                         user_text,
-                        online_context=online_context,
+                        online_context=(
+                            "Если спрашивают про концепцию, термин или формулу — сформулируй самое "
+                            "главное: определение в одном-двух предложениях и ключевую формулу "
+                            "(словами, например «пи в квадрате радиуса»). Подробности не зачитывай, "
+                            "они будут на экране.\n\n" + online_context
+                        ),
                     )
 
                     log.info("LLM raw online search: %s", raw[:1000])
                     reply = parse_reply(raw)
+                    reply.widget = _search_widget(query, online_context)
 
                 else:
                     reply = Reply(say="Не удалось обработать интернет-запрос.")
