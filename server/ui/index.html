@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Умная колонка — настройки</title>
+<style>
+:root{--bg:#0f1420;--card:#171e2e;--acc:#4f8cff;--txt:#e8edf6;--mut:#8b95a9;--ok:#3ecf8e;--warn:#ffb454}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+header{padding:16px 20px;display:flex;align-items:center;gap:12px;border-bottom:1px solid #232c42}
+header h1{font-size:18px;margin:0}
+.badge{font-size:12px;padding:3px 10px;border-radius:99px;background:#232c42;color:var(--mut)}
+.badge.on{background:#123b2c;color:var(--ok)}
+main{max-width:1100px;margin:0 auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.card{background:var(--card);border-radius:14px;padding:16px;border:1px solid #232c42}
+.card h2{font-size:15px;margin:0 0 12px;color:var(--acc)}
+label{display:block;font-size:12px;color:var(--mut);margin:8px 0 3px}
+input,select,textarea{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #2a3550;background:#0f1524;color:var(--txt);font-size:14px}
+textarea{min-height:80px;resize:vertical}
+button{cursor:pointer;border:0;border-radius:8px;padding:8px 14px;font-size:14px;background:var(--acc);color:#fff}
+button.sec{background:#2a3550}
+button.danger{background:#5b2330}
+.row{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
+.row>*{flex:1;min-width:90px}
+.item{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px;border-radius:8px;background:#0f1524;margin-bottom:6px}
+.item small{color:var(--mut)}
+.item .del{flex:0;min-width:auto;padding:4px 10px;font-size:12px}
+.tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.tabs button{background:#232c42;color:var(--mut);padding:6px 12px;font-size:13px}
+.tabs button.active{background:var(--acc);color:#fff}
+#widget{min-height:90px}
+.w-card{background:#0f1524;border-left:4px solid var(--acc);border-radius:8px;padding:10px}
+.w-card h3{margin:0 0 6px;font-size:14px}
+.w-card .big{font-size:26px;font-weight:700}
+.w-card li{font-size:13px;margin:3px 0}
+.muted{color:var(--mut);font-size:12px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#232c42;padding:10px 18px;border-radius:10px;opacity:0;transition:.3s;pointer-events:none}
+#toast.show{opacity:1}
+.weekdays span{display:inline-flex;width:34px;height:34px;align-items:center;justify-content:center;border-radius:8px;background:#0f1524;cursor:pointer;font-size:12px;color:var(--mut);user-select:none}
+.weekdays span.sel{background:var(--acc);color:#fff}
+</style>
+</head>
+<body>
+<header>
+  <h1>🔊 Умная колонка</h1>
+  <span class="badge" id="dev-badge">устройства: —</span>
+  <span class="badge" id="time-badge">—</span>
+</header>
+<main>
+  <!-- Виджет -->
+  <section class="card" style="grid-column:1/-1">
+    <h2>Последний виджет с колонки</h2>
+    <div id="widget"><div class="muted">Пока пусто. Спросите колонку про погоду, новости или расписание.</div></div>
+  </section>
+
+  <!-- Настройки -->
+  <section class="card">
+    <h2>Настройки</h2>
+    <label>Имя ассистента</label><input id="s-name">
+    <label>Слова активации (через запятую)</label><input id="s-wake">
+    <label>Город по умолчанию (погода)</label><input id="s-city">
+    <label>Голос TTS</label><input id="s-voice">
+    <label>Скорость речи</label>
+    <select id="s-rate"><option>-25%</option><option>-10%</option><option>+0%</option><option>+15%</option><option>+30%</option></select>
+    <label>Виджеты на экране</label>
+    <div class="row">
+      <div><label>Показывать</label><select id="s-wonen"><option value="1">Да</option><option value="0">Нет</option></select></div>
+      <div><label>Таймаут, сек</label><input id="s-wotime" type="number" min="5" max="600"></div>
+    </div>
+    <label>Персона (инструкция для LLM, {name} — имя)</label><textarea id="s-persona"></textarea>
+    <p></p><button onclick="saveSettings()">💾 Сохранить настройки</button>
+  </section>
+
+  <!-- Будильники -->
+  <section class="card">
+    <h2>Будильники</h2>
+    <div class="row">
+      <div><label>Время</label><input id="a-time" type="time"></div>
+      <div><label>Метка</label><input id="a-label" placeholder="например: спорт"></div>
+    </div>
+    <label>Повтор</label>
+    <select id="a-repeat"><option value="once">Один раз</option><option value="daily">Каждый день</option><option value="weekly">По дням недели</option></select>
+    <div class="weekdays" id="a-days" style="margin-top:8px"></div>
+    <p></p><button onclick="addAlarm()">＋ Добавить будильник</button>
+    <div id="alarms" style="margin-top:12px"></div>
+  </section>
+
+  <!-- Таймеры -->
+  <section class="card">
+    <h2>Таймеры</h2>
+    <div class="row">
+      <div><label>Часов</label><input id="t-h" type="number" min="0" max="23" value="0"></div>
+      <div><label>Минут</label><input id="t-m" type="number" min="0" max="59" value="10"></div>
+      <div><label>Секунд</label><input id="t-s" type="number" min="0" max="59" value="0"></div>
+    </div>
+    <label>Метка</label><input id="t-label">
+    <p></p><button onclick="addTimer()">▶ Запустить таймер</button>
+    <div id="timers" style="margin-top:12px"></div>
+  </section>
+
+  <!-- Расписание -->
+  <section class="card" style="grid-column:1/-1">
+    <h2>Расписание</h2>
+    <div class="tabs" id="day-tabs"></div>
+    <div class="row">
+      <div><label>Дата</label><input id="e-date" type="date"></div>
+      <div><label>Время</label><input id="e-time" type="time"></div>
+      <div><label>Что</label><input id="e-title" placeholder="баскетбол"></div>
+      <div style="flex:0"><button onclick="addEvent()">＋</button></div>
+    </div>
+    <p class="muted">Голосом: «В четверг у меня в 15:30 баскетбол» — колонка добавит сама.</p>
+    <div id="events"></div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const api=(path,opt={})=>fetch(path,{headers:{'Content-Type':'application/json'},...opt}).then(async r=>{
+  if(!r.ok) throw new Error((await r.json().catch(()=>({}))).detail||r.status);
+  return r.json();});
+function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2500);}
+const WD=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+let selDays=new Set();
+
+// ---------- данные ----------
+async function refresh(){
+  try{
+    const st=await api('/api/state');
+    $('dev-badge').textContent='устройства: '+(st.devices.length?st.devices.join(', '):'нет');
+    $('dev-badge').className='badge'+(st.devices.length?' on':'');
+    $('time-badge').textContent=st.server_time;
+    renderAlarms(st.alarms); renderTimers(st.timers); renderSchedule(st.schedule);
+    fillSettings(st.settings);
+  }catch(e){/* тихо */}
+}
+function fillSettings(s){
+  if($('s-name').dataset.loaded) return;   // не перезаписывать, пока редактируют
+  $('s-name').value=s.assistant_name||''; $('s-wake').value=(s.wake_words||[]).join(', ');
+  $('s-city').value=s.weather_city||''; $('s-voice').value=s.tts_voice||'';
+  $('s-rate').value=s.tts_rate||'+0%'; $('s-wonen').value=s.widget_enabled?'1':'0';
+  $('s-wotime').value=s.widget_timeout_sec||60; $('s-persona').value=s.persona||'';
+  $('s-name').dataset.loaded=1;
+}
+async function saveSettings(){
+  const patch={
+    assistant_name:$('s-name').value.trim(), wake_words:$('s-wake').value.split(',').map(x=>x.trim()).filter(Boolean),
+    weather_city:$('s-city').value.trim(), tts_voice:$('s-voice').value.trim(), tts_rate:$('s-rate').value,
+    widget_enabled:$('s-wonen').value==='1', widget_timeout_sec:+$('s-wotime').value||60,
+    persona:$('s-persona').value};
+  try{await api('/api/settings',{method:'PUT',body:JSON.stringify(patch)});toast('Настройки сохранены и применены');}
+  catch(e){toast('Ошибка: '+e.message);}
+}
+
+// ---------- будильники ----------
+function renderAlarms(list){
+  $('alarms').innerHTML=list.map(a=>`<div class="item">
+    <div><b>${a.time}</b> ${a.label?'<small>'+esc(a.label)+'</small>':''}<br>
+    <small>${repText(a)}</small></div>
+    <div style="display:flex;gap:6px">
+      <button class="sec del" onclick="toggleAlarm(${a.id},${a.enabled===false})">${a.enabled===false?'вкл':'выкл'}</button>
+      <button class="danger del" onclick="delAlarm(${a.id})">✕</button></div></div>`).join('')
+    ||'<div class="muted">Пока нет будильников.</div>';
+}
+function repText(a){
+  if(a.repeat==='daily')return'каждый день';
+  if(a.repeat==='weekly')return (a.days||[]).map(d=>WD[d]).join(', ');
+  return'один раз';
+}
+async function addAlarm(){
+  if(!$('a-time').value)return toast('Укажите время');
+  try{await api('/api/alarms',{method:'POST',body:JSON.stringify({
+    time:$('a-time').value,label:$('a-label').value,repeat:$('a-repeat').value,days:[...selDays]})});
+    $('a-time').value='';$('a-label').value='';refresh();}catch(e){toast(e.message);}
+}
+async function toggleAlarm(id,en){await api('/api/alarms/'+id,{method:'PUT',body:JSON.stringify({enabled:en})});refresh();}
+async function delAlarm(id){await api('/api/alarms/'+id,{method:'DELETE'});refresh();}
+
+// ---------- таймеры ----------
+function renderTimers(list){
+  $('timers').innerHTML=list.map(t=>`<div class="item"><div><b>${fmtLeft(t.left??Math.max(0,t.end_ts-Date.now()/1000))}</b>
+    ${t.label?'<small> '+esc(t.label)+'</small>':''}</div>
+    <button class="danger del" onclick="delTimer(${t.id})">✕</button></div>`).join('')
+    ||'<div class="muted">Активных таймеров нет.</div>';
+}
+function fmtLeft(s){s=Math.max(0,Math.round(s));const h=s/3600|0,m=(s%3600)/60|0,x=s%60;
+  return (h?h+' ч ':'')+(m?m+' мин ':'')+(!h?x+' с':'');}
+async function addTimer(){
+  const sec=(+$('t-h').value||0)*3600+(+$('t-m').value||0)*60+(+$('t-s').value||0);
+  if(sec<=0)return toast('Укажите длительность');
+  try{await api('/api/timers',{method:'POST',body:JSON.stringify({seconds:sec,label:$('t-label').value})});refresh();}
+  catch(e){toast(e.message);}
+}
+async function delTimer(id){await api('/api/timers/'+id,{method:'DELETE'});refresh();}
+
+// ---------- расписание ----------
+let allEvents=[]; let curTab=0;
+function renderSchedule(list){allEvents=list;renderTabs();renderEvents();}
+function dstr(off){const d=new Date();d.setDate(d.getDate()+off);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function renderTabs(){
+  const names=['Сегодня','Завтра'];for(let i=2;i<7;i++)names.push(WD[(new Date().getDay()+i+6)%7]);
+  $('day-tabs').innerHTML=names.map((n,i)=>`<button class="${i===curTab?'active':''}" onclick="setTab(${i})">${n}</button>`).join('');
+}
+function setTab(i){curTab=i;$('e-date').value=dstr(i);renderTabs();renderEvents();}
+function renderEvents(){
+  const day=dstr(curTab);
+  const evs=allEvents.filter(e=>e.date===day);
+  let h=evs.map(e=>`<div class="item"><div><b>${e.time||'—'}</b> ${esc(e.title)}</div>
+    <button class="danger del" onclick="delEvent(${e.id})">✕</button></div>`).join('')
+    ||`<div class="muted">На ${day} ничего нет.</div>`;
+  const other=allEvents.filter(e=>e.date!==day);
+  if(other.length)h+='<p class="muted">Другие дни:</p>'+other.map(e=>
+    `<div class="item"><div><b>${e.date}${e.time?' '+e.time:''}</b> ${esc(e.title)}</div>
+     <button class="danger del" onclick="delEvent(${e.id})">✕</button></div>`).join('');
+  $('events').innerHTML=h;
+}
+async function addEvent(){
+  if(!$('e-title').value.trim())return toast('Укажите, что записать');
+  try{await api('/api/schedule',{method:'POST',body:JSON.stringify({
+    date:$('e-date').value||dstr(curTab),time:$('e-time').value,title:$('e-title').value})});
+    $('e-title').value='';$('e-time').value='';refresh();}catch(e){toast(e.message);}
+}
+async function delEvent(id){await api('/api/schedule/'+id,{method:'DELETE'});refresh();}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+// ---------- виджет + live ----------
+function showWidget(w){
+  if(!w)return;
+  let h=`<div class="w-card"><h3>${esc(w.title||w.kind)}</h3>`;
+  if(w.text)h+=`<div class="big">${esc(w.text)}</div>`;
+  if(w.countdown!=null)h+=`<div class="big">${fmtLeft(w.countdown)}</div>`;
+  if(w.items&&w.items.length)h+='<ul>'+w.items.map(it=>
+    `<li>${it.time?'<b>'+esc(it.time)+'</b> — ':''}${esc(it.text||it.title||it.temp||'')}${it.desc?' <small class="muted">'+esc(it.desc)+'</small>':''}</li>`).join('')+'</ul>';
+  h+='</div>';$('widget').innerHTML=h;
+}
+function connectWS(){
+  const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/ui');
+  ws.onmessage=ev=>{try{const m=JSON.parse(ev.data);if(m.type==='widget')showWidget(m.widget);}catch(e){}};
+  ws.onclose=()=>setTimeout(connectWS,3000);
+}
+async function loadWidget(){try{const r=await api('/api/widget');if(r.widget)showWidget(r.widget);}catch(e){}}
+
+// init
+(function(){
+  $('a-days').innerHTML=WD.map((n,i)=>`<span data-d="${i}">${n}</span>`).join('');
+  document.querySelectorAll('#a-days span').forEach(sp=>sp.onclick=()=>{sp.classList.toggle('sel');
+    selDays=new Set([...document.querySelectorAll('#a-days span.sel')].map(x=>+x.dataset.d));});
+  $('e-date').value=dstr(0);
+  loadWidget();connectWS();refresh();setInterval(refresh,5000);
+})();
+</script>
+</body>
+</html>

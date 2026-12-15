@@ -18,8 +18,11 @@ import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
 import config
+import store
 import wake
+import webapi
 from llm import Assistant
+from reminders import scheduler
 from stt import SpeechToText
 from tts import synth_stream
 from vad import EndpointDetector
@@ -29,10 +32,22 @@ log = logging.getLogger("server")
 
 stt = SpeechToText()
 assistant = Assistant()
+sessions: "set[Session]" = set()
 
 BYTES_PER_SEC = config.SAMPLE_RATE * 2
 LEAD_SECONDS = 0.6     # на сколько секунд вперёд можно опережать воспроизведение (буфер ESP32 ~1 с)
 CHUNK = 1024
+
+
+async def broadcast_event(say: str, widget: dict | None = None):
+    """Серверное событие (будильник/таймер): озвучка + виджет на всех подключённых колонках."""
+    if widget:
+        webapi.publish_widget(widget)
+    for ses in list(sessions):
+        try:
+            await ses.announce(say, widget)
+        except Exception:
+            log.exception("broadcast to %s failed", ses.device)
 
 
 @asynccontextmanager
@@ -42,12 +57,15 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(stt.warmup)
         await assistant.warmup()
     app.state.wake_ok = await asyncio.to_thread(wake.init)
+    scheduler.start()
     log.info("Сервер готов. MOCK_AI=%s, слово активации=%s", config.MOCK_AI,
              config.WAKE_WORDS if app.state.wake_ok else "выключено")
     yield
+    await scheduler.stop()
 
 
 app = FastAPI(title="Smart speaker server", lifespan=lifespan)
+app.include_router(webapi.router)   # веб-приложение настроек: /, /api/*, /ws/ui
 
 
 class Pacer:
@@ -80,6 +98,7 @@ class Session:
     def __init__(self, ws: WebSocket, device: str):
         self.ws = ws
         self.device = device
+        self.busy = False                      # идёт диалог/озвучка — можно анонсировать будильник
         self.lock = asyncio.Lock()
         self.mode = "idle"                     # idle | wake (ждём слово активации) | listen (слушаем фразу)
         self.detector: EndpointDetector | None = None
@@ -107,6 +126,22 @@ class Session:
             with suppress(asyncio.CancelledError, Exception):
                 await self.task
         self.task = None
+
+    async def announce(self, say: str, widget: dict | None = None):
+        """Проактивное событие: виджет + голос поверх тишины колонки."""
+        if self.mode != "idle":
+            return
+        self.busy = True
+        try:
+            if widget:
+                await self.send_json({"type": "actions", "widget": widget})
+            await self.send_json({"type": "tts_start", "rate": config.SAMPLE_RATE})
+            pacer = Pacer(self.send_bytes)
+            async for chunk in synth_stream(say):
+                await pacer.send(chunk)
+            await self.send_json({"type": "tts_end", "end_dialog": True})
+        finally:
+            self.busy = False
 
     async def on_text(self, raw: str):
         try:
@@ -249,6 +284,7 @@ async def ws_endpoint(ws: WebSocket, device: str = "default", token: str = ""):
     await ws.accept()
     log.info("[%s] connected", device)
     session = Session(ws, device)
+    sessions.add(session)
     try:
         await session.send_json({"type": "hello", "wake": bool(getattr(app.state, "wake_ok", False))})
         while True:
@@ -262,6 +298,7 @@ async def ws_endpoint(ws: WebSocket, device: str = "default", token: str = ""):
     except WebSocketDisconnect:
         pass
     finally:
+        sessions.discard(session)
         await session.cancel_task()
         log.info("[%s] disconnected", device)
 
